@@ -131,7 +131,7 @@ for (const [what, answer] of [
     await page.evaluate((count) => { globalThis.otherBodies.length = count; delete globalThis.mainAnswer; }, before.asked);
 }
 
-// ---------- Asking again, and answers that are not to the letter ----------
+// ---------- The button: a fresh look at the newest reply by itself, and answers that are not to the letter ----------
 await page.evaluate(() => { globalThis.otherAnswer = 'Time: 9:30 PM\n- **Health:** 66/100'; });
 await page.click('#forge-trackers .forge-track-other button');
 await page.waitForFunction(() => globalThis.otherBodies.length >= 2, null, { timeout: 15000 }).catch(() => {});
@@ -139,8 +139,33 @@ await idle();
 await page.waitForTimeout(300);
 v = await now();
 sent = await others();
-check('the button in the profile asks again about the newest reply', sent.length === 2 && sent[1].messages[1].content.includes('Time: 9:05 PM'));
-check('an answer that is only the lines, without the block around them, is read too', v?.time === '9:30 PM' && v.stats.health === 66 && v.location === 'The porch', JSON.stringify(v));
+const fresh = { system: sent[1]?.messages?.[0]?.content ?? '', user: sent[1]?.messages?.[1]?.content ?? '' };
+check('the button in the profile sends the newest reply by itself: no earlier message', sent.length === 2 && sent[1].messages.length === 2 && fresh.user.trimEnd().endsWith('We step inside.') && !fresh.user.includes('We go in.') && !fresh.user.includes('The rain eases') && !fresh.user.includes('We wait out the rain.'), fresh.user.slice(-200));
+check('with no time, place or stat from before: those lines go as "not set"', fresh.user.includes('<div class="forge-trackers">\nTime: not set\nDate: not set\nLocation: not set\nWeather: not set\nHealth: not set') && !fresh.user.includes('9:05 PM') && !fresh.user.includes('The porch') && !fresh.user.includes('Drizzle') && !fresh.user.includes('Health: 70'), fresh.user.slice(0, 260));
+check('the lists go as they stand, since one reply seldom names everything', fresh.user.includes('On person: Pocket knife, Wet cloak') && fresh.user.includes('Wearing: none') && fresh.user.includes('Stored (Cart): Hay'), fresh.user.slice(0, 400));
+check('it is told to work every line out from that one message, and to leave what it does not tell', fresh.system.includes('from ONE message') && fresh.system.includes('as if the story began here') && fresh.system.includes('"not set" stays "not set"') && fresh.system.includes('use nothing but this message') && !fresh.system.includes('{{'), fresh.system.slice(0, 300));
+check('the button says what it does', await page.evaluate(() => { const b = document.querySelector('#forge-trackers .forge-track-other button'); return (b.title || b.getAttribute('aria-label')) === 'Read the newest reply again, from scratch'; }));
+check('an answer that is only the lines, without the block around them, is read too; what it does not name stays as shown', v?.time === '9:30 PM' && v.stats.health === 66 && v.location === 'The porch' && JSON.stringify(v.onPerson) === JSON.stringify(['Pocket knife', 'Wet cloak']), JSON.stringify(v));
+
+await page.evaluate(() => { globalThis.otherAnswer = '<div class="forge-trackers">\nTime: not set\nDate: not set\nLocation: The kitchen\nWeather: not set\nHealth: not set\nOn person: not set\nWearing: Apron\n</div>'; });
+await page.click('#forge-trackers .forge-track-other button');
+await page.waitForFunction(() => globalThis.otherBodies.length >= 3, null, { timeout: 15000 }).catch(() => {});
+await idle();
+await page.waitForTimeout(300);
+v = await now();
+check('what the reply tells replaces what was shown; "not set" keeps the rest, a list included', v?.location === 'The kitchen' && v.time === '9:30 PM' && v.weather === 'Drizzle' && v.stats.health === 66 && JSON.stringify(v.onPerson) === JSON.stringify(['Pocket knife', 'Wet cloak']) && JSON.stringify(v.wearing) === JSON.stringify(['Apron']) && JSON.stringify(v.stored) === JSON.stringify({ Cart: ['Hay'] }), JSON.stringify(v));
+
+await setForge(page, { trackersInventory: false });
+await page.evaluate(() => { globalThis.otherAnswer = '<div class="forge-trackers">\nTime: not set\nDate: not set\nLocation: not set\nWeather: not set\nHealth: not set\n</div>'; });
+await page.click('#forge-trackers .forge-track-other button');
+await page.waitForFunction(() => globalThis.otherBodies.length >= 4, null, { timeout: 15000 }).catch(() => {});
+await idle();
+await page.waitForTimeout(300);
+v = await now();
+check('a reply that tells nothing changes nothing, and that is not a failure', v?.location === 'The kitchen' && v.time === '9:30 PM' && v.stats.health === 66 && (await row())?.failed === false && !(await others()).at(-1).messages[1].content.includes('On person'), JSON.stringify(await row()));
+await setForge(page, { trackersInventory: true });
+await page.waitForTimeout(300);
+await page.evaluate(() => { globalThis.otherBodies.length = 2; });
 
 await page.evaluate(() => { globalThis.otherAnswer = 'I am sorry, I cannot help with that.'; });
 await page.click('#forge-trackers .forge-track-other button');
@@ -220,7 +245,7 @@ check('to start with the story\'s AI is told nothing, and the switch is there, o
 await setForge(page, { trackersTell: true });
 await page.waitForTimeout(300);
 const told = await note();
-check('switched on, it gets the values as they stand to go by, with nothing to write back', told.includes('Time: 9:45 PM') && told.includes('Health: 70') && told.includes('do not write this list out') && !told.includes('forge-trackers') && !told.includes('<div') && !told.includes('not set') && !told.startsWith('['), JSON.stringify(told).slice(120, 620));
+check('switched on, it gets the values as they stand to go by, with nothing to write back', told.includes('Time: 9:45 PM') && told.includes('Health: 66')&& told.includes('do not write this list out') && !told.includes('forge-trackers') && !told.includes('<div') && !told.includes('not set') && !told.startsWith('['), JSON.stringify(told).slice(120, 620));
 await setForge(page, { trackersTell: false });
 await page.waitForTimeout(300);
 check('switched off again, nothing is sent', (await note()) === '');
@@ -250,7 +275,8 @@ await page.waitForTimeout(900);
 check('and forward again, the second version\'s', (await now())?.time === '11:30 PM' && (await now()).stats.health === 40, JSON.stringify(await now()));
 const askedSoFar = (await others()).length;
 const seenAgain = await ask('Time: 11:45 PM', () => page.click('#forge-trackers .forge-track-other button'));
-check('asking again about a swipe also starts from the values before the reply', (await others()).length === askedSoFar + 1 && seenAgain.includes(`Time: ${startTime}`) && (await now())?.time === '11:45 PM', seenAgain.slice(0, 120));
+check('the button on a swipe sends that swipe by itself, with no values from before it or from the other swipe', (await others()).length === askedSoFar + 1 && seenAgain.includes('Time: not set') && !seenAgain.includes(startTime) && !seenAgain.includes('11:30 PM') && !seenAgain.includes('We wait.') && seenAgain.trimEnd().endsWith('The rain eases as we reach the door.'), seenAgain.slice(0, 160));
+check('and what it does not name stays as that swipe showed it', (await now())?.time === '11:45 PM' && (await now()).stats.health === 40, JSON.stringify(await now()));
 
 // ---------- The character tracked too ----------
 const names = await page.evaluate(() => ({ user: SillyTavern.getContext().name1, char: SillyTavern.getContext().name2 }));

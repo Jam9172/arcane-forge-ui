@@ -377,6 +377,8 @@ export function readLines(lines, before, s, stats, names = null) {
             part.stats[byName.get(name)] = Math.min(100, Math.max(0, Math.round(Number(number[0]))));
             changed = true;
         } else if (s.trackersInventory !== false) {
+            // "not set" on a list says nothing is known about it, so it stays as it is ("none" is what empties one)
+            if (/^(not set|unknown)$/i.test(value)) continue;
             const stored = /^stored\s*(?:\(([^)]*)\)|(?:at|in|[-–])\s*(.+))$/i.exec(line.slice(0, at).trim());
             if (name === 'on person' || name === 'carried' || name === 'carrying') part.onPerson = tidyList(value);
             else if (name === 'wearing' || name === 'clothing' || name === 'worn') part.wearing = tidyList(value);
@@ -511,6 +513,33 @@ export function otherMessages(ctx, s, messageId, now = values()) {
     ];
 }
 
+/**
+ * What the other model is sent for a fresh look (the button over the trackers): one message and nothing from
+ * before it. Time, place and stats go as "not set", so that it works them out from that message alone. The
+ * lists go as they stand, because one message seldom names everything a person has.
+ */
+export function freshMessages(ctx, s, messageId, now = values()) {
+    const stats = statList(s);
+    const names = people(s, ctx);
+    const who = String(ctx.name1 ?? '').trim() || 'the main character';
+    const shown = tidy(now);
+    const things = (part) => ({ ...blankPerson(), onPerson: part.onPerson, wearing: part.wearing, stored: part.stored });
+    const start = { ...blank(), ...things(shown), char: things(shown.char) };
+    const rules = ['Keep the same lines in the same order, one per line.'];
+    if (s.trackersTime !== false) rules.push('Time, Date, Location, Weather: write what the message states, in its text or in a header or status line of its own; when it states none, what its scene plainly shows.');
+    if (s.trackersStats !== false && stats.length) rules.push(`${stats.map((stat) => stat.name).join(', ')}: whole numbers from 0 to 100, judged from the state the message shows that person in.`);
+    if (names) rules.push(`The block has a part for ${names.user} and a part for ${names.char}, each starting with a line with the name. Keep both parts and each name line as they are; each part holds that person's own stats and things, taken from what the message says about that person.`);
+    if (s.trackersInventory !== false) rules.push(`${names ? 'Each part\'s lists are that person\'s' : `The lists are ${who}'s`} things, separated by commas ("none" when empty). They are the one thing given as they stand, because one message seldom names everything a person has. Change a list only where the message shows it: add what it shows that person having or wearing that the list lacks, and take out what it shows lost, used up, taken off or put away. For things kept somewhere else, use one line per place: Stored (place): things.`);
+    rules.push(`Where the message tells nothing about a line, leave it as it is given${s.trackersTime !== false || (s.trackersStats !== false && stats.length) ? ' ("not set" stays "not set")' : ''}. Never guess, and use nothing but this message.`);
+    const message = ctx.chat?.[messageId];
+    const text = plain(message?.mes).slice(0, READ_TEXT_MAX);
+    const from = message?.name || (message?.is_user ? ctx.name1 : ctx.name2) || 'Narrator';
+    return [
+        { role: 'system', content: `You work out the trackers of ${names ? `${names.user}, the main character of an ongoing story, and of ${names.char}` : `${who}, the main character of an ongoing story,`} from ONE message of that story. You do not write the story and you do not continue it.\n\nYou are given the block to fill in and that one message, with nothing of what came before it. Read the whole message and work every line out from it alone, as if the story began here. The message may speak of ${who} as "you". Answer with the block and nothing else.\n\n${rules.map((rule) => `- ${rule}`).join('\n')}` },
+        { role: 'user', content: `The block to fill in:\n<div class="${BLOCK_CLASS}">\n${blockLines(start, s, stats, names).join('\n')}\n</div>\n\nThe message:\n\n${from}: ${text}` },
+    ];
+}
+
 // One request to the address the user typed in, sent by the app's own custom connection
 async function sendOther(s, messages, signal, tokens = ANSWER_TOKENS) {
     const url = endpoint(s.trackersUrl);
@@ -536,8 +565,12 @@ function otherProblem(error) {
     lastToast = { text: otherFailed, time: Date.now() };
 }
 
-/** Asks the other model what one reply changes, and stores its answer on that reply. */
-async function askOther(messageId) {
+/**
+ * Asks the other model about one reply and stores its answer on that reply. After a reply it is asked what the
+ * reply changes, given the values before it and the last messages. A fresh look gives it that reply alone, and
+ * whatever the reply does not tell stays as it is shown.
+ */
+async function askOther(messageId, { fresh = false } = {}) {
     const s = settings();
     const ctx = context();
     const message = ctx.chat?.[messageId];
@@ -547,17 +580,19 @@ async function askOther(messageId) {
     const chatId = ctx.chatId;
     // A reply that has just come in has no swipe number yet; SillyTavern gives it 0 right after
     const swipeId = message.swipe_id ?? 0;
-    const before = valuesBefore(ctx, messageId);
+    const before = fresh ? values() : valuesBefore(ctx, messageId);
     render();
     try {
-        const answer = await sendOther(s, otherMessages(ctx, s, messageId, before), mine.signal);
+        const answer = await sendOther(s, fresh ? freshMessages(ctx, s, messageId, before) : otherMessages(ctx, s, messageId, before), mine.signal);
         // A newer reply, another swipe, another chat or a deleted message: this answer is about something that is gone
         if (asking !== mine || context().chatId !== chatId || context().chat?.[messageId] !== message || (message.swipe_id ?? 0) !== swipeId) return false;
         const lines = (takeBlock(answer) ?? takeBlock(`<div class="${BLOCK_CLASS}">\n${answer}`)).lines;
         const next = readLines(lines, before, s, statList(s), people(s, ctx));
-        if (!next) throw new Error(answer.trim() ? `Its answer had no tracker lines: "${answer.trim().slice(0, 120)}"` : 'Its answer was empty.');
+        // A fresh look at a reply that tells nothing comes back as the block with "not set" on its lines: nothing to change
+        const nothingNew = fresh && !next && lines.some((line) => /:\s*not set\s*$/i.test(line));
+        if (!next && !nothingNew) throw new Error(answer.trim() ? `Its answer had no tracker lines: "${answer.trim().slice(0, 120)}"` : 'Its answer was empty.');
         otherFailed = '';
-        store(next, { message });
+        if (next) store(next, { message });
         return true;
     } catch (error) {
         if (asking !== mine || mine.signal.aborted) return false;
@@ -569,11 +604,11 @@ async function askOther(messageId) {
     }
 }
 
-/** "Update now": asks again about the newest reply. */
+/** The button over the trackers: a fresh look at the newest reply, by itself. */
 export function updateNow() {
     const chat = context().chat ?? [];
     for (let i = chat.length - 1; i >= 0; i--) {
-        if (!chat[i].is_user && !chat[i].is_system) return askOther(i);
+        if (!chat[i].is_user && !chat[i].is_system) return askOther(i, { fresh: true });
     }
     return Promise.resolve(false);
 }
@@ -655,7 +690,7 @@ export function settingsHtml(s) {
                     <select id="forge-ui-trackers-by" class="text_pole forge-ui-trackers-option"${off}>${Object.entries(BY).map(([key, label]) => `<option value="${key}"${key === (byOther(s) ? 'other' : 'story') ? ' selected' : ''}>${label}</option>`).join('')}</select>
                 </label>
                 <div id="forge-ui-trackers-other" class="forge-ui-trackers-other"${byOther(s) ? '' : ' hidden'}>
-                    <small>After each reply, the values and the last few messages go to this address instead of being asked of the story's AI. Any service that speaks the chat completions format works.</small>
+                    <small>After each reply, the values and the last few messages go to this address instead of being asked of the story's AI. Any service that speaks the chat completions format works. The round button over the trackers sends the newest reply by itself and has the values worked out from it afresh.</small>
                     <label class="forge-ui-select">
                         <span>Chat completions URL</span>
                         <input type="text" id="forge-ui-trackers-url" class="text_pole forge-ui-trackers-option" maxlength="${URL_MAX}" placeholder="https://api.example.com/v1" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"${off}>
@@ -884,7 +919,7 @@ function otherRow(s) {
     const label = el('span', {});
     label.textContent = asking ? 'Updating…' : otherFailed ? 'The last update failed' : `Kept by ${String(s.trackersModel ?? '').trim() || 'another model'}`;
     if (otherFailed && !asking) label.title = otherFailed;
-    const button = iconButton('again', 'Update from the newest reply', () => updateNow());
+    const button = iconButton('again', 'Read the newest reply again, from scratch', () => updateNow());
     button.disabled = Boolean(asking);
     row.append(label, button);
     return row;
