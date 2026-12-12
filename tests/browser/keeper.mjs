@@ -97,12 +97,26 @@ const unit = await page.evaluate(async ({ path, MIRA }) => {
     const noteGuide = k.guide(all);
     const picky = k.guide({ ...all, keeperTopics: { looks: false, skills: false }, keeperGuide: '  Each character\'s rank in the guild.  ' });
     const rewriteGuide = k.guide({ ...all, keeperMode: 'rewrite' });
+    const lastingGuide = k.guide({ ...all, keeperDetail: 'lasting' });
+    const castOnlyGuide = k.guide({ ...all, keeperWorld: false });
+    const who = { user: 'Tester', char: 'Mira Vance', chars: ['Mira Vance'] };
+    const entry = (comment, key) => ({ comment, key });
+    const mains = [
+        k.isMain(entry('{{char}}', ['{{char}}']), who), k.isMain(entry('Profile', ['{{char}}']), who), k.isMain(entry('Mira Vance', ['Mira']), who),
+        k.isMain(entry('Mira', []), who), k.isMain(entry('Mira Vance - looks', ['looks']), who), k.isMain(entry('', ['mira vance']), who),
+        k.isMain(entry('Ashfall', ['Mira', 'Ashfall']), who), k.isMain(entry('Tomas Reed', ['Tomas']), who), k.isMain(entry('Miranda', ['Miranda']), who),
+    ];
     const records = [{ world: 'W', uid: 0, title: 'Mira "the Smith" Vance', content: `${MIRA}\n\nLatest: She limps.` }, { world: 'W', uid: 1, title: 'Tomas', content: 'Tomas is a farm boy. '.repeat(15).trim() }];
     const asked = k.buildMessages(all, records, 'Tester: Hello {{user}}.');
+    const askedWho = k.buildMessages(all, [{ ...records[0], main: true }, records[1]], 'Tester: Hello.', who)[1].content;
     const long = Array.from({ length: 200 }, (_, i) => (i % 20 === 19 ? 'end.' : 'word')).join(' ');
     const read = (text, s = all, list = records) => k.readReply(text, list, s).map((u) => ({ uid: u.uid, after: u.after }));
     return {
         topics: k.TOPICS.map(([, label]) => label),
+        lastingGuide,
+        castOnlyGuide,
+        mains,
+        askedWho,
         noteGuide,
         picky,
         rewriteGuide,
@@ -120,8 +134,13 @@ const unit = await page.evaluate(async ({ path, MIRA }) => {
         rewriteFence: read(`<update id="2">\n\`\`\`\n${'Tomas is a farm boy. '.repeat(15)}Apprenticed now.\n\`\`\`\n</update>`, { ...all, keeperMode: 'rewrite' })[0]?.after,
     };
 }, { path: KEEPER_JS, MIRA });
-check('the guide names all eight things that belong in an entry', unit.topics.length === 8 && unit.topics.every((label) => unit.noteGuide.includes(`- ${label}: `)), unit.topics.join(', '));
-check('and what never belongs: moods, repeats, guesses, things about someone else, entries that are not characters', ['Passing moods', 'already says', 'Guesses', 'someone else', 'not about a character'].every((bit) => unit.noteGuide.includes(bit)));
+check('the guide names all eleven things that belong in an entry', unit.topics.length === 11 && unit.topics.every((label) => unit.noteGuide.includes(`- ${label}: `)), unit.topics.join(', '));
+check('and what never belongs: moods, repeats, guesses, things about someone else', ['Passing moods', 'already says', 'Guesses', 'someone else'].every((bit) => unit.noteGuide.includes(bit)));
+check('it asks for small concrete details too, and to leave a record out only when the story adds nothing', unit.noteGuide.includes('small concrete details') && unit.noteGuide.includes('does not have to be important') && !unit.noteGuide.includes('When in doubt, leave a record out') && unit.noteGuide.includes('say the older points in fewer words'));
+check('"Only big, lasting changes" asks for those alone, as before', unit.lastingGuide.includes('find lasting changes to that character') && unit.lastingGuide.includes('When in doubt, leave a record out') && !unit.lastingGuide.includes('small concrete details'));
+check('places, things and lore are kept up to date too, unless that is switched off', unit.noteGuide.includes('are kept up to date the same way') && !unit.noteGuide.includes('leave those alone') && unit.castOnlyGuide.includes('(places, things, rules, lore): leave those alone') && !unit.castOnlyGuide.includes('kept up to date the same way'));
+check('the chat\'s own character is told apart from others: by {{char}}, their name, first name, or a title with their name', JSON.stringify(unit.mains) === JSON.stringify([true, true, true, true, true, true, false, false, false]), JSON.stringify(unit.mains));
+check('the request says who the marks stand for, and marks the main character\'s record', unit.askedWho.startsWith('In the records and the story, \u27E6\u27E6char\u27E7\u27E7 stands for Mira Vance and \u27E6\u27E6user\u27E7\u27E7 stands for Tester.') && /<record id="1" name="[^"]+" main="yes">/.test(unit.askedWho) && /<record id="2" name="Tomas">/.test(unit.askedWho), unit.askedWho.slice(0, 260));
 check('it asks for an <update> block per changed entry, or <none/>', unit.noteGuide.includes('<update id="ID">') && unit.noteGuide.includes('<none/>'));
 check('a note is asked for as short present-tense statements with a word limit', unit.noteGuide.includes('whole new Latest note') && unit.noteGuide.includes('At most 60 words'));
 check('a rewrite is asked to keep what is still true word for word', unit.rewriteGuide.includes('whole new text') && unit.rewriteGuide.includes('exactly as it is written') && !unit.rewriteGuide.includes('Latest note'));
@@ -180,7 +199,7 @@ await page.waitForTimeout(600);
 let sent = await bodies();
 const first = sent[0] ?? [];
 const firstText = first.map((m) => m.content).join('\n');
-check('after the second reply one request went out, with the guide first', sent.length === 1 && first[0]?.role === 'system' && first[0].content.includes('What belongs in a record'), String(sent.length));
+check('after the second reply one request went out, with the guide first', sent.length === 1 && first[0]?.role === 'system' && first[0].content.includes('What belongs in a character\'s record'), String(sent.length));
 check('it carries the entries of the people named, most named first', /<record id="1" name="Mira Vance">/.test(firstText) && /<record id="2" name="Tomas Reed">/.test(firstText), firstText.match(/<record[^>]*>/g)?.join(' '));
 check('and not the others: nobody named them, a memory, a switched-off entry, a lorebook that is not ticked', !firstText.includes('Old Hobb') && !firstText.includes('A memory that names Mira') && !firstText.includes('switched-off entry') && !firstText.includes('mining town'));
 check('it carries the story up to the newest reply, which may still be swiped', firstText.includes('Tester: I ask Mira what happened') && firstText.includes('Forge Tester: Mira runs a hand') && firstText.includes('I offer to help rebuild.') && !firstText.includes('ZZZ-NEWEST'));
@@ -276,6 +295,44 @@ await plan({});
 const before = (await bodies()).length;
 check('when nobody from the lorebooks comes up, nothing is sent', (await runNow()) === 0 && (await bodies()).length === before && (await section())?.empty === 'Nobody from your lorebooks came up', JSON.stringify(await section()));
 
+// ---------- The chat's own character ----------
+const LEAD = 'Keeper Test Lead';
+const keptBefore = await forge();
+await page.evaluate(async ({ LEAD }) => {
+    const wi = await import('/scripts/world-info.js');
+    const entry = (uid, key, comment, content) => ({ uid, key, keysecondary: [], comment, content, constant: false, disable: false, order: 100, position: 0 });
+    wi.worldInfoCache.set(LEAD, { entries: {
+        0: entry(0, ['never-said-anywhere'], '{{char}} - profile', '{{char}} is a patient stand-in with grey eyes. {{user}} trusts them.'),
+        1: entry(1, ['Glass Harbor'], 'Glass Harbor', 'Glass Harbor is a fishing port with a broken lighthouse.'),
+        2: entry(2, ['{{user}}'], 'The traveller', '{{user}} is a traveller from the north.'),
+    } });
+    if (!wi.world_names.includes(LEAD)) wi.world_names.push(LEAD);
+    const ctx = SillyTavern.getContext();
+    // A narrator tells it: nobody's name is in the text
+    for (const mes of ['She pours the tea and admits she has always hated mint.', 'Rain drums on the roof while she counts the coins twice.']) ctx.chat.push({ name: 'Narrator', is_user: false, is_system: false, mes, send_date: new Date().toISOString(), extra: {} });
+}, { LEAD });
+await setForge(page, { keeperBooks: [LEAD], keeperMode: 'note', keeperAsk: false, keeperChar: true });
+await page.evaluate(() => { const ctx = SillyTavern.getContext(); ctx.chatMetadata.forge_keeper.upTo = ctx.chat.length - 3; });
+await plan({ 'Forge Tester - profile" main="yes': 'She has always hated mint.' });
+const leadRun = await runNow();
+let leadAsk = (await bodies()).at(-1)?.at(-1)?.content ?? '';
+check('the chat\'s own character is checked although nobody names them', leadRun === 1 && /<record id="1" name="Forge Tester - profile" main="yes">/.test(leadAsk), leadAsk.match(/<record[^>]*>/g)?.join(' '));
+check('the request says who {{char}} and {{user}} are', leadAsk.includes('\u27E6\u27E6char\u27E7\u27E7 stands for Forge Tester') && leadAsk.includes('\u27E6\u27E6user\u27E7\u27E7 stands for'), leadAsk.slice(0, 160));
+check('and their entry gains the note, with its macros as they were', (await entryText(0, LEAD)) === '{{char}} is a patient stand-in with grey eyes. {{user}} trusts them.\n\nLatest: She has always hated mint.', await entryText(0, LEAD));
+check('others still need to be named: the harbour and the traveller were not sent', !leadAsk.includes('Glass Harbor') && !leadAsk.includes('The traveller'));
+await page.evaluate(() => { const ctx = SillyTavern.getContext(); ctx.chat.push({ name: ctx.name1, is_user: true, is_system: false, mes: 'I ask about Glass Harbor.', send_date: new Date().toISOString(), extra: {} }); });
+await plan({});
+await runNow();
+leadAsk = (await bodies()).at(-1)?.at(-1)?.content ?? '';
+check('a key of {{user}} is matched by the user\'s name, and a place that is named goes along', /name="The traveller">/.test(leadAsk) && /name="Glass Harbor">/.test(leadAsk) && /<record id="1" name="Forge Tester - profile" main="yes">/.test(leadAsk), leadAsk.match(/<record[^>]*>/g)?.join(' '));
+await setForge(page, { keeperChar: false });
+await page.evaluate(() => { const ctx = SillyTavern.getContext(); ctx.chat.push({ name: 'Narrator', is_user: false, is_system: false, mes: 'The kettle whistles.', send_date: new Date().toISOString(), extra: {} }); });
+const sentBeforeOff = (await bodies()).length;
+await runNow();
+check('with that switched off, their entry waits to be named like any other', (await bodies()).length === sentBeforeOff);
+await setForge(page, { keeperBooks: keptBefore.keeperBooks, keeperMode: keptBefore.keeperMode, keeperAsk: keptBefore.keeperAsk, keeperChar: true });
+await page.evaluate(() => { const ctx = SillyTavern.getContext(); ctx.chatMetadata.forge_keeper.upTo = ctx.chat.length - 1; });
+
 // ---------- The settings ----------
 const ui = await page.evaluate(async ({ CAST, WORLD }) => {
     const root = document.querySelector('.arcane-forge-ui-settings');
@@ -297,18 +354,28 @@ const ui = await page.evaluate(async ({ CAST, WORLD }) => {
     const everyBox = root.querySelector('#forge-ui-keeper-every');
     everyBox.value = '500';
     everyBox.dispatchEvent(new Event('change', { bubbles: true }));
-    const out = { listed, ticked, unticked: [...s.keeperBooks], topics: topics.length, looks: s.keeperTopics.looks, guide: s.keeperGuide, every: s.keeperEvery, everyShown: everyBox.value, modeOptions: [...root.querySelectorAll('#forge-ui-keeper-mode option')].map((o) => o.textContent) };
+    const detail = root.querySelector('#forge-ui-keeper-detail');
+    const detailOptions = [...detail.options].map((o) => o.textContent);
+    detail.value = 'lasting';
+    detail.dispatchEvent(new Event('change', { bubbles: true }));
+    const detailSet = s.keeperDetail;
+    detail.value = 'fine';
+    detail.dispatchEvent(new Event('change', { bubbles: true }));
+    const flips = ['char', 'world'].map((name) => { const box = root.querySelector(`#forge-ui-keeper-${name}`); const key = name === 'char' ? 'keeperChar' : 'keeperWorld'; const was = box.checked; box.click(); const off = s[key]; box.click(); return [was, off, s[key]]; });
+    const out = { detailOptions, detailSet, detailBack: s.keeperDetail, flips, listed, ticked, unticked: [...s.keeperBooks], topics: topics.length, looks: s.keeperTopics.looks, guide: s.keeperGuide, every: s.keeperEvery, everyShown: everyBox.value, modeOptions: [...root.querySelectorAll('#forge-ui-keeper-mode option')].map((o) => o.textContent) };
     root.querySelector('#forge-ui-keeper-told').click();
     return out;
 }, { CAST, WORLD });
-check('the settings list the lorebooks, with the ticked one ticked', JSON.stringify(ui.listed) === JSON.stringify([[CAST, true], [WORLD, false]]), JSON.stringify(ui.listed));
+check('the settings list the lorebooks, with the ticked one ticked', JSON.stringify(ui.listed) === JSON.stringify([[CAST, true], ['Keeper Test Lead', false], [WORLD, false]]), JSON.stringify(ui.listed));
 check('ticking and unticking a lorebook there changes what it may change', ui.ticked.includes(WORLD) && ui.ticked.includes(CAST) && !ui.unticked.includes(WORLD) && ui.unticked.includes(CAST), JSON.stringify(ui));
-check('there are eight things to add, each with its own box, and a box for the user\'s own words', ui.topics === 8 && ui.looks === false && ui.guide === 'Who each character has sworn loyalty to.');
+check('there are eleven things to add, each with its own box, and a box for the user\'s own words', ui.topics === 11 && ui.looks === false && ui.guide === 'Who each character has sworn loyalty to.');
+check('how much it notes can be chosen, small details by default', JSON.stringify(ui.detailOptions) === JSON.stringify(['Small details too', 'Only big, lasting changes']) && ui.detailSet === 'lasting' && ui.detailBack === 'fine', JSON.stringify(ui.detailOptions));
+check('checking the chat\'s own character, and keeping places and lore, each have a switch that is on', JSON.stringify(ui.flips) === JSON.stringify([[true, false, true], [true, false, true]]), JSON.stringify(ui.flips));
 check('a number out of range is brought back into range', ui.every === 100 && ui.everyShown === '100');
 check('the two ways to write a change are both offered', JSON.stringify(ui.modeOptions) === JSON.stringify(['A "Latest" note under my text', 'A rewrite of the entry']), JSON.stringify(ui.modeOptions));
 await page.waitForSelector('dialog.popup[open] .forge-keeper-guide', { timeout: 8000 }).catch(() => {});
 const told = await page.evaluate(() => document.querySelector('dialog.popup[open] .forge-keeper-guide')?.textContent ?? '');
-check('"See what the AI is told" shows the guide with those choices in it', told.includes('What belongs in a record') && !told.includes('- Looks: ') && told.includes('Who each character has sworn loyalty to.'), told.slice(0, 120));
+check('"See what the AI is told" shows the guide with those choices in it', told.includes('What belongs in a character\'s record') && !told.includes('- Looks: ') && told.includes('Who each character has sworn loyalty to.'), told.slice(0, 120));
 await shot('keeper-told.png');
 await page.click('dialog.popup[open] .popup-button-ok');
 await page.waitForFunction(() => !document.querySelector('dialog.popup[open]'), null, { timeout: 5000 }).catch(() => {});

@@ -30,14 +30,20 @@ export const TOPICS = [
     ['goals', 'Goals and promises', 'what they now want, have sworn, owe or plan'],
     ['skills', 'Skills', 'abilities learned, lost or revealed'],
     ['secrets', 'What they know', 'secrets they learned, and secrets about them that came out'],
+    ['habits', 'Habits and tastes', 'likes, dislikes, habits, fears, quirks and ways of speaking that the story has shown'],
+    ['past', 'Past and family', 'facts about their history, family and origins that came out'],
+    ['events', 'What happened to them', 'things they did or went through that later scenes may come back to'],
 ];
 
 export const defaults = {
     keeper: false,
     keeperBooks: [],
-    keeperEvery: 10,
+    keeperEvery: 5,
     keeperMode: 'note',
-    keeperWords: 60,
+    keeperWords: 120,
+    keeperDetail: 'fine',
+    keeperWorld: true,
+    keeperChar: true,
     keeperAsk: false,
     keeperShow: true,
     keeperTopics: Object.fromEntries(TOPICS.map(([key]) => [key, true])),
@@ -55,13 +61,15 @@ const HOLDER_ID = 'forge-keeper';
 const KEY = 'forge_keeper';
 const LABEL = 'Latest: ';
 const MODES = { note: 'A "Latest" note under my text', rewrite: 'A rewrite of the entry' };
+const DETAILS = { fine: 'Small details too', lasting: 'Only big, lasting changes' };
 const EVERY = [2, 100];
-const WORDS = [20, 200];
+const WORDS = [20, 400];
+const SETUP = 2;              // the settings' generation; see tune()
 const GUIDE_MAX = 600;
 const LOG_MAX = 30;
 const RECORDS_MAX = 12;       // entries in one request
-const ENTRY_MAX = 8000;       // characters; a longer entry is left alone
-const RECORDS_TEXT_MAX = 24000;
+const ENTRY_MAX = 16000;      // characters; a longer entry is left alone
+const RECORDS_TEXT_MAX = 48000;
 const STORY_MAX = 24000;      // characters of story in one request (the newest are kept)
 const MANUAL_BACK = 20;       // "Update now" with nothing new reads this many messages again
 const WAIT = 2500;            // after a reply, before looking whether a check is due
@@ -93,6 +101,10 @@ function between(value, [low, high], fallback) {
 
 function modeOf(s) {
     return s.keeperMode === 'rewrite' ? 'rewrite' : 'note';
+}
+
+function detailOf(s) {
+    return s.keeperDetail === 'lasting' ? 'lasting' : 'fine';
 }
 
 function every(s) {
@@ -156,9 +168,11 @@ function unshield(text) {
     return String(text ?? '').replaceAll(OPEN, '{{').replaceAll(CLOSE, '}}');
 }
 
-/** The guide: what belongs in a character's entry, what does not, and how to write it. */
+/** The guide: what belongs in an entry, what does not, and how to write it. */
 export function guide(s = settings()) {
     const mode = modeOf(s);
+    const fine = detailOf(s) === 'fine';
+    const world = s.keeperWorld !== false;
     const topics = TOPICS.filter(([key]) => s.keeperTopics?.[key] !== false);
     const own = String(s.keeperGuide ?? '').trim().slice(0, GUIDE_MAX);
     const counts = topics.map(([, label, text]) => `- ${label}: ${text}.`);
@@ -169,6 +183,7 @@ export function guide(s = settings()) {
             'How to write a change:',
             '- Write the record\'s whole new Latest note. It replaces the old note, so keep what is still true from the old note, drop what no longer is, and add the new changes.',
             `- Short, plain statements in the third person and the present tense. At most ${words(s)} words. No headings, no lists, no line breaks.`,
+            ...(fine ? ['- When the note is near its limit, say the older points in fewer words instead of dropping them. Drop only what is no longer true.'] : []),
             '- When a change replaces something the record\'s text says, state what is true now and what no longer is, for example: "Her hair is now cropped short, no longer long and braided."',
             '- Do not repeat the record\'s text.',
         ]
@@ -178,24 +193,36 @@ export function guide(s = settings()) {
             '- Keep the record\'s style, layout, headings and point of view. Do not shorten it, sum it up or comment on it.',
         ];
     return [
-        'You keep the character records of an ongoing story up to date. You do not write the story and you do not continue it.',
+        `You keep the ${world ? 'records' : 'character records'} of an ongoing story up to date. You do not write the story and you do not continue it.`,
         '',
-        `You are given character records and the newest part of the story. Each record has an id, a name and its text${mode === 'note' ? ', and sometimes a Latest note you wrote earlier' : ''}.`,
+        `You are given ${world ? 'records' : 'character records'} and the newest part of the story. Each record has an id, a name and its text${mode === 'note' ? ', and sometimes a Latest note you wrote earlier' : ''}.`,
         '',
-        'Your job: for each record, find lasting changes to that character which the newest part of the story shows and the record does not say yet.',
+        fine
+            ? 'Your job: for each record, find what the newest part of the story establishes about it that the record does not say yet. That means lasting changes, and also small concrete details a later scene could come back to: a preference, a habit, a name, a promise, a mark, where something was left.'
+            : 'Your job: for each record, find lasting changes to that character which the newest part of the story shows and the record does not say yet.',
         '',
-        'What belongs in a record (add only these):',
+        'A record marked main="yes" belongs to a main character of the story. They are in nearly every scene, so read every part of the story for what it shows about them, also where they are not named.',
+        '',
+        'What belongs in a character\'s record (add only these):',
         ...counts,
+        ...(world ? [
+            '',
+            'Records that are not about a character (a place, a thing, a group, a rule, a piece of lore) are kept up to date the same way: add what the story newly establishes or changes about them.',
+        ] : []),
         '',
         'What does not belong (never add these):',
-        '- Passing moods, single actions, travel and small talk that will not matter in later scenes.',
+        fine
+            ? '- Passing moods and momentary actions that leave nothing behind (a smile, a sigh, crossing a room).'
+            : '- Passing moods, single actions, travel and small talk that will not matter in later scenes.',
         '- Anything the record already says, even in other words.',
         '- Guesses. Use only what the story states or clearly shows.',
         '- A change that was undone again within this part of the story.',
         '- Facts about someone else. Each fact goes on the record of the character it is about.',
-        '- Records that are not about a character (places, things, rules, lore): leave those alone.',
+        ...(world ? [] : ['- Records that are not about a character (places, things, rules, lore): leave those alone.']),
         '',
-        'Most records need no change most of the time. When in doubt, leave a record out.',
+        fine
+            ? 'A detail does not have to be important to count. If it is concrete, new, and still true at the end of this part of the story, add it. Leave a record out only when the story adds nothing to it.'
+            : 'Most records need no change most of the time. When in doubt, leave a record out.',
         '',
         ...how,
         `- Marks like ${OPEN}user${CLOSE} are placeholders. Keep them exactly as they are.`,
@@ -209,18 +236,23 @@ export function guide(s = settings()) {
 }
 
 /** The request: the guide, then the records and the story. */
-export function buildMessages(s, records, story) {
+export function buildMessages(s, records, story, who = {}) {
     const mode = modeOf(s);
     const blocks = records.map((record, index) => {
         const parts = mode === 'note' ? split(record.content) : { base: record.content, note: '' };
-        const lines = [`<record id="${index + 1}" name="${shield(record.title).replaceAll('"', '\'')}">`, '<text>', shield(parts.base), '</text>'];
+        const lines = [`<record id="${index + 1}" name="${shield(record.title).replaceAll('"', '\'')}"${record.main ? ' main="yes"' : ''}>`, '<text>', shield(parts.base), '</text>'];
         if (parts.note) lines.push(`<latest>${shield(parts.note)}</latest>`);
         lines.push('</record>');
         return lines.join('\n');
     });
+    // The marks hide who {{char}} and {{user}} are; said in plain words, the AI can tell whose record it reads
+    const stands = [];
+    if (who.char) stands.push(`${OPEN}char${CLOSE} stands for ${shield(who.char)}`);
+    if (who.user) stands.push(`${OPEN}user${CLOSE} stands for ${shield(who.user)}`);
+    const names = stands.length ? `In the records and the story, ${stands.join(' and ')}.\n\n` : '';
     return [
         { role: 'system', content: guide(s) },
-        { role: 'user', content: `<records>\n${blocks.join('\n')}\n</records>\n\n<story>\n${shield(story)}\n</story>` },
+        { role: 'user', content: `${names}<records>\n${blocks.join('\n')}\n</records>\n\n<story>\n${shield(story)}\n</story>` },
     ];
 }
 
@@ -325,21 +357,65 @@ function titleOf(entry) {
     return key ? key.trim() : `Entry ${entry.uid}`;
 }
 
-function mentions(entry, story) {
+/** Who the chat is with: the user's name and the characters' (one, or a group's members). */
+export function people(ctx = context()) {
+    const clean = (name) => String(name ?? '').trim();
+    let chars = [];
+    if (ctx.groupId) {
+        const group = (ctx.groups ?? []).find((one) => one?.id === ctx.groupId);
+        chars = (group?.members ?? []).map((avatar) => clean((ctx.characters ?? []).find((one) => one?.avatar === avatar)?.name));
+    }
+    if (!chars.filter(Boolean).length) chars = [clean(ctx.name2)];
+    return { user: clean(ctx.name1), char: clean(ctx.name2), chars: [...new Set(chars.filter(Boolean))] };
+}
+
+// A key or title with {{char}} or {{user}} in it, as the name it stands for
+function named(text, who) {
+    return String(text ?? '').replace(/\{\{char\}\}/gi, who.char || '{{char}}').replace(/\{\{user\}\}/gi, who.user || '{{user}}');
+}
+
+function wholeWord(name) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}(?=$|[^\\p{L}\\p{N}])`, 'gu');
+}
+
+function mentions(entry, story, who) {
     const names = [String(entry.comment ?? ''), ...(Array.isArray(entry.key) ? entry.key : [])]
-        .map((name) => String(name ?? '').trim().toLowerCase())
+        .map((name) => named(name, who).trim().toLowerCase())
         .filter((name) => name.length >= 3 && !name.startsWith('/'));
     let count = 0;
-    for (const name of new Set(names)) {
-        const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        count += (story.match(new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}(?=$|[^\\p{L}\\p{N}])`, 'gu')) ?? []).length;
-    }
+    for (const name of new Set(names)) count += (story.match(wholeWord(name)) ?? []).length;
     return count;
 }
 
-/** The entries to show the AI: from the ticked lorebooks, the ones the story names, most named first. */
+/**
+ * Whether an entry is the record of one of the chat's own characters: its title is {{char}} or their name
+ * (or first name), or has their full name in it; or it has no title and a key is. A key alone is not enough:
+ * a place the character lives in often has their name as a key.
+ */
+export function isMain(entry, who) {
+    const title = String(entry.comment ?? '').trim();
+    const keys = (Array.isArray(entry.key) ? entry.key : []).map((key) => String(key ?? '').trim()).filter((key) => key && !key.startsWith('/'));
+    const macro = /\{\{char\}\}/i;
+    if (macro.test(title) || keys.some((key) => macro.test(key) && key.replace(macro, '').trim() === '')) return true;
+    for (const full of who.chars ?? []) {
+        const name = full.toLowerCase();
+        if (name.length < 2) continue;
+        const first = name.split(/\s+/)[0];
+        const same = (text) => { const lower = text.toLowerCase(); return lower === name || (first.length >= 3 && lower === first); };
+        if (title ? same(title) || wholeWord(name).test(title.toLowerCase()) : keys.some(same)) return true;
+    }
+    return false;
+}
+
+/**
+ * The entries to show the AI: from the ticked lorebooks, the chat's own characters' first (when "Always
+ * check the chat's character" is on), then the ones the story names, most named first.
+ */
 async function findRecords(ctx, s, story) {
     const lower = story.toLowerCase();
+    const who = people(ctx);
+    const lead = s.keeperChar !== false;
     const found = [];
     for (const world of books(s)) {
         let data = null;
@@ -351,19 +427,20 @@ async function findRecords(ctx, s, story) {
         for (const entry of Object.values(data?.entries ?? {})) {
             const content = typeof entry?.content === 'string' ? entry.content : '';
             if (!entry || entry.disable || entry.stmemorybooks === true || !content.trim() || content.length > ENTRY_MAX) continue;
-            const named = mentions(entry, lower);
+            const count = mentions(entry, lower, who);
+            const main = lead && isMain(entry, who);
             // An always-on entry is in front of the AI in every reply, so it is offered even when not named
-            if (!named && !entry.constant) continue;
-            found.push({ world, uid: entry.uid, title: titleOf(entry), content, named });
+            if (!count && !entry.constant && !main) continue;
+            found.push({ world, uid: entry.uid, title: named(titleOf(entry), who), content, named: count, main });
         }
     }
-    found.sort((a, b) => b.named - a.named);
+    found.sort((a, b) => Number(b.main) - Number(a.main) || b.named - a.named);
     const records = [];
     let room = RECORDS_TEXT_MAX;
     for (const record of found) {
         if (records.length >= RECORDS_MAX || record.content.length > room) continue;
         room -= record.content.length;
-        records.push({ world: record.world, uid: record.uid, title: record.title, content: record.content });
+        records.push({ world: record.world, uid: record.uid, title: record.title, content: record.content, main: record.main });
     }
     return records;
 }
@@ -528,7 +605,7 @@ export async function run({ manual = false } = {}) {
         const story = storyText(ctx, from, to);
         const records = story ? await findRecords(ctx, s, story) : [];
         if (records.length) {
-            const answer = await ask(ctx, buildMessages(s, records, story));
+            const answer = await ask(ctx, buildMessages(s, records, story, people(ctx)));
             if (context().chatId !== chatId) return [];
             let updates = readReply(answer, records, s);
             if (updates.length && s.keeperAsk) updates = await review(updates);
@@ -543,8 +620,11 @@ export async function run({ manual = false } = {}) {
         }
         if (changes.length) toast('success', `Updated ${changes.map((change) => change.title).join(', ')}.`);
         else {
+            // Why the chat's own character was not looked at, when that is the reason nothing happens for them
+            const who = people(ctx);
+            const leadless = s.keeperChar !== false && who.char && !ctx.groupId && !records.some((one) => one.main);
             note = records.length ? 'No changes last time' : 'Nobody from your lorebooks came up';
-            if (manual) toast('info', records.length ? 'Nothing needed changing.' : 'No entry from the ticked lorebooks is named in the newest part of the story.');
+            if (manual) toast('info', `${records.length ? 'Nothing needed changing.' : 'No entry from the ticked lorebooks is named in the newest part of the story.'}${leadless ? ` ${who.char} has no entry of their own in the ticked lorebooks (one titled with their name, or {{char}}).` : ''}`);
         }
     } catch (error) {
         console.error('[Arcane Forge UI] The lorebook keeper could not finish its check', error);
@@ -722,6 +802,7 @@ export function settingsHtml(s) {
                     <input type="checkbox" id="forge-ui-keeper-topic-${key}" data-topic="${key}"${s.keeperTopics?.[key] !== false ? ' checked' : ''}>
                     <span><b>${label}:</b> ${text}</span>
                 </label>`).join('');
+    const details = Object.entries(DETAILS).map(([key, label]) => `<option value="${key}"${key === detailOf(s) ? ' selected' : ''}>${label}</option>`).join('');
     const modes = Object.entries(MODES).map(([key, label]) => `<option value="${key}"${key === modeOf(s) ? ' selected' : ''}>${label.replaceAll('"', '&quot;')}</option>`).join('');
     return `
                 <h4>Lorebook keeper</h4>${box('forge-ui-keeper', s.keeper, 'Keep lorebook characters up to date as the story moves')}
@@ -732,6 +813,10 @@ export function settingsHtml(s) {
                     <span>Check every (AI replies)</span>
                     <input type="number" id="forge-ui-keeper-every" class="text_pole" min="${EVERY[0]}" max="${EVERY[1]}" step="1" value="${every(s)}">
                 </label>
+                <label class="forge-ui-select">
+                    <span>How much it notes</span>
+                    <select id="forge-ui-keeper-detail" class="text_pole">${details}</select>
+                </label>${box('forge-ui-keeper-char', s.keeperChar !== false, 'Always check the chat\'s own character ({{char}}), also when their entry is not named')}${box('forge-ui-keeper-world', s.keeperWorld !== false, 'Also keep places, things and lore entries up to date')}
                 <label class="forge-ui-select">
                     <span>Write changes as</span>
                     <select id="forge-ui-keeper-mode" class="text_pole">${modes}</select>
@@ -745,7 +830,7 @@ export function settingsHtml(s) {
                     <span>Also add (in your own words)</span>
                     <textarea id="forge-ui-keeper-guide" class="text_pole" rows="3" maxlength="${GUIDE_MAX}" placeholder="Each character's rank in the guild, and who they owe money to."></textarea>
                 </label>
-                <small>Never added: passing moods, single actions, guesses, and anything the entry already says.</small>
+                <small>Never added: passing moods, guesses, and anything the entry already says.</small>
                 <div class="forge-ui-keeper-actions">
                     <div class="menu_button" id="forge-ui-keeper-now" role="button" tabindex="0">Update now</div>
                     <div class="menu_button" id="forge-ui-keeper-history" role="button" tabindex="0">History</div>
@@ -779,7 +864,7 @@ function fillBooks(list, s, save) {
 }
 
 export function bindSettings($root, s, save) {
-    const flags = { 'forge-ui-keeper': 'keeper', 'forge-ui-keeper-ask': 'keeperAsk', 'forge-ui-keeper-show': 'keeperShow' };
+    const flags = { 'forge-ui-keeper': 'keeper', 'forge-ui-keeper-ask': 'keeperAsk', 'forge-ui-keeper-show': 'keeperShow', 'forge-ui-keeper-char': 'keeperChar', 'forge-ui-keeper-world': 'keeperWorld' };
     for (const [boxId, key] of Object.entries(flags)) {
         $root.find(`#${boxId}`).on('change', function () {
             s[key] = this.checked;
@@ -802,6 +887,10 @@ export function bindSettings($root, s, save) {
     $root.find('#forge-ui-keeper-words').on('change', function () {
         s.keeperWords = between(this.value, WORDS, defaults.keeperWords);
         this.value = s.keeperWords;
+        save();
+    });
+    $root.find('#forge-ui-keeper-detail').on('change', function () {
+        s.keeperDetail = this.value === 'lasting' ? 'lasting' : 'fine';
         save();
     });
     $root.find('#forge-ui-keeper-mode').on('change', function () {
@@ -829,7 +918,19 @@ export function bindSettings($root, s, save) {
     press('#forge-ui-keeper-told', showGuide);
 }
 
+// Settings saved before it noted small details still hold the first defaults (a check every 10 replies, a
+// note of 60 words), which are too sparse for that; they move to the new defaults once. Other values are the
+// user's own choice and stay.
+function tune(s) {
+    if (s.keeperSetup === SETUP) return;
+    if (s.keeperEvery === 10) s.keeperEvery = defaults.keeperEvery;
+    if (s.keeperWords === 60) s.keeperWords = defaults.keeperWords;
+    s.keeperSetup = SETUP;
+    context().saveSettingsDebounced?.();
+}
+
 export function apply(s) {
+    tune(s);
     active = Boolean(s.enabled && s.keeper);
     if (active) startListening();
     else stopListening();
