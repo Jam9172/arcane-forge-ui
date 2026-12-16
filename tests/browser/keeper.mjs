@@ -63,7 +63,8 @@ await page.evaluate(async ({ CAST, WORLD, MIRA, TOMAS }) => {
             const found = sent.match(new RegExp(`<record id="(\\d+)" name="${title}">`));
             return found ? `<update id="${found[1]}">\n${text}\n</update>` : '';
         }).filter(Boolean);
-        const content = blocks.length ? `Here are the changes.\n${blocks.join('\n')}\n<update id="99">Nobody.</update>` : '<none/>';
+        const extra = plan.__unrecorded ? `\n<same id="2"/>\n<unrecorded>${plan.__unrecorded}</unrecorded>` : '';
+        const content = blocks.length ? `Here are the changes.\n${blocks.join('\n')}\n<update id="99">Nobody.</update>${extra}` : `<none/>${extra}`;
         return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content } }] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     };
 }, { CAST, WORLD, MIRA, TOMAS });
@@ -141,7 +142,8 @@ check('"Only big, lasting changes" asks for those alone, as before', unit.lastin
 check('places, things and lore are kept up to date too, unless that is switched off', unit.noteGuide.includes('are kept up to date the same way') && !unit.noteGuide.includes('leave those alone') && unit.castOnlyGuide.includes('(places, things, rules, lore): leave those alone') && !unit.castOnlyGuide.includes('kept up to date the same way'));
 check('the chat\'s own character is told apart from others: by {{char}}, their name, first name, or a title with their name', JSON.stringify(unit.mains) === JSON.stringify([true, true, true, true, true, true, false, false, false]), JSON.stringify(unit.mains));
 check('the request says who the marks stand for, and marks the main character\'s record', unit.askedWho.startsWith('In the records and the story, \u27E6\u27E6char\u27E7\u27E7 stands for Mira Vance and \u27E6\u27E6user\u27E7\u27E7 stands for Tester.') && /<record id="1" name="[^"]+" main="yes">/.test(unit.askedWho) && /<record id="2" name="Tomas">/.test(unit.askedWho), unit.askedWho.slice(0, 260));
-check('it asks for an <update> block per changed entry, or <none/>', unit.noteGuide.includes('<update id="ID">') && unit.noteGuide.includes('<none/>'));
+check('it asks for an answer for every entry: an <update> block or <same/>, or <none/> for all', unit.noteGuide.includes('<update id="ID">') && unit.noteGuide.includes('<same id="ID"/>') && unit.noteGuide.includes('one item for every record') && unit.noteGuide.includes('do not stop after the first') && unit.noteGuide.includes('<none/>'));
+check('and for the names of characters who have no entry; an entry may be about several people', unit.noteGuide.includes('<unrecorded>Name, Name</unrecorded>') && unit.noteGuide.includes('about several characters at once'));
 check('a note is asked for as short present-tense statements with a word limit', unit.noteGuide.includes('whole new Latest note') && unit.noteGuide.includes('At most 60 words'));
 check('a rewrite is asked to keep what is still true word for word', unit.rewriteGuide.includes('whole new text') && unit.rewriteGuide.includes('exactly as it is written') && !unit.rewriteGuide.includes('Latest note'));
 check('a thing that is unticked is left out, and the user\'s own words go in', !unit.picky.includes('- Looks: ') && !unit.picky.includes('- Skills: ') && unit.picky.includes('- Relationships: ') && unit.picky.includes('in the user\'s own words: Each character\'s rank in the guild.'), unit.picky.slice(0, 200));
@@ -294,6 +296,31 @@ await say([['user', 'A line with nobody in it.']]);
 await plan({});
 const before = (await bodies()).length;
 check('when nobody from the lorebooks comes up, nothing is sent', (await runNow()) === 0 && (await bodies()).length === before && (await section())?.empty === 'Nobody from your lorebooks came up', JSON.stringify(await section()));
+
+// ---------- Several entries changed in one check ----------
+{
+    const kept = await forge();
+    await setForge(page, { keeperBooks: [CAST], keeperMode: 'note', keeperAsk: false });
+    await say([['user', 'I ask Mira, Tomas and Old Hobb how the week went.'], ['ai', 'Mira shows her burned hand. Tomas says he sold his knife. Old Hobb admits he lost the tavern at cards.']]);
+    await page.evaluate(() => { const ctx = SillyTavern.getContext(); ctx.chatMetadata.forge_keeper.upTo = ctx.chat.length - 3; });
+    await plan({ 'Mira Vance': 'Her right hand is burned.', 'Tomas Reed': 'He sold his knife.', 'Old Hobb': 'He lost the tavern at cards.', __unrecorded: 'Sister Anwen, Tomas, none, Tester, Brakk the Tall' });
+    const savesBefore = saves.length;
+    const changed = await runNow();
+    const texts = [await entryText(0), await entryText(1), await entryText(2)];
+    check('three people changed in one check, and all three entries are saved', changed === 3 && texts[0].endsWith('Latest: Her right hand is burned.') && texts[1].endsWith('Latest: He sold his knife.') && texts[2].endsWith('Latest: He lost the tavern at cards.'), `${changed}: ${texts.map((t) => t.slice(-40)).join(' | ')}`);
+    const lastSave = saves.at(-1)?.data.entries;
+    check('and the last save of the lorebook holds all three', saves.length === savesBefore + 3 && lastSave?.[0].content === texts[0] && lastSave?.[1].content === texts[1] && lastSave?.[2].content === texts[2], String(saves.length - savesBefore));
+    const leftOut = await page.evaluate(() => document.querySelector('#forge-keeper .forge-keeper-unrecorded')?.textContent ?? '');
+    check('who is in the story without an entry is shown, without the user or people who have one', leftOut === 'No entry yet: Sister Anwen, Brakk the Tall' || leftOut === 'No entry yet: Sister Anwen, Tester, Brakk the Tall', leftOut);
+    await say([['user', 'I ask after Vance and after Hobb.'], ['ai', 'Nobody has seen either of them.']]);
+    await plan({});
+    await runNow();
+    const byPart = (await bodies()).at(-1)?.at(-1)?.content ?? '';
+    check('an entry is found by one word of its name: a surname, or the name without "Old"', /name="Mira Vance">/.test(byPart) && /name="Old Hobb">/.test(byPart) && !/name="Tomas Reed">/.test(byPart), byPart.match(/<record[^>]*>/g)?.join(' '));
+    check('and a check without such a list clears the old one', (await page.evaluate(() => document.querySelector('#forge-keeper .forge-keeper-unrecorded'))) === null);
+    check('the profile and History show each of them', JSON.stringify((await section())?.rows) === JSON.stringify(['Old Hobb', 'Tomas Reed', 'Mira Vance']), JSON.stringify((await section())?.rows));
+    await setForge(page, { keeperBooks: kept.keeperBooks, keeperMode: kept.keeperMode, keeperAsk: kept.keeperAsk });
+}
 
 // ---------- The chat's own character ----------
 const LEAD = 'Keeper Test Lead';

@@ -64,6 +64,7 @@ const MODES = { note: 'A "Latest" note under my text', rewrite: 'A rewrite of th
 const DETAILS = { fine: 'Small details too', lasting: 'Only big, lasting changes' };
 const EVERY = [2, 100];
 const WORDS = [20, 400];
+const UNRECORDED_MAX = 6;     // names of characters without an entry that are shown
 const SETUP = 2;              // the settings' generation; see tune()
 const GUIDE_MAX = 600;
 const LOG_MAX = 30;
@@ -83,6 +84,7 @@ let active = false;
 let listening = [];
 let running = false;
 let note = '';        // what the profile says after a check that changed nothing or failed
+let unrecorded = [];  // who the last check saw in the story without an entry
 let timer = 0;
 let holdUntil = 0;
 
@@ -205,6 +207,8 @@ export function guide(s = settings()) {
         '',
         'What belongs in a character\'s record (add only these):',
         ...counts,
+        '',
+        'A record can be about several characters at once (a family, a crew, a list of people). Then what the story shows about any of them belongs in it.',
         ...(world ? [
             '',
             'Records that are not about a character (a place, a thing, a group, a rule, a piece of lore) are kept up to date the same way: add what the story newly establishes or changes about them.',
@@ -227,11 +231,16 @@ export function guide(s = settings()) {
         ...how,
         `- Marks like ${OPEN}user${CLOSE} are placeholders. Keep them exactly as they are.`,
         '',
-        'Answer with one block for each changed record and nothing else:',
+        'Go through the records one at a time, in order, and check each against the whole of the newest part of the story. Several records often change in the same part: do not stop after the first.',
+        '',
+        'Answer with one item for every record, in order, and nothing else. For a changed record:',
         '<update id="ID">',
         'the new text',
         '</update>',
+        'For a record that stays as it is: <same id="ID"/>',
         'If no record needs a change, answer exactly: <none/>',
+        '',
+        'Last, if the newest part of the story has named characters who take part in it and have no record, list their names on one line: <unrecorded>Name, Name</unrecorded>',
     ].join('\n');
 }
 
@@ -295,6 +304,26 @@ export function readReply(text, records, s = settings()) {
         const after = mode === 'note' ? join(split(record.content).base, tidyNote(match[2], words(s))) : tidyRewrite(match[2], record.content);
         if (!after || after === record.content || (mode === 'note' && !split(after).note)) continue;
         out.push({ ...record, after, mode });
+    }
+    return out;
+}
+
+/**
+ * The characters the AI saw in the story who have no entry: names only, and never the user, a name a record
+ * already has, or more than a handful.
+ */
+export function readUnrecorded(text, records, who = {}) {
+    const found = String(text ?? '').match(/<unrecorded>([\s\S]*?)<\/unrecorded\s*>/i);
+    if (!found) return [];
+    const known = [who.user, ...(who.chars ?? []), ...records.map((one) => one.title)].map((name) => String(name ?? '').toLowerCase()).filter(Boolean);
+    const out = [];
+    for (const raw of unshield(found[1]).split(/[,;\n]/)) {
+        const name = raw.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+        const lower = name.toLowerCase();
+        if (!name || name.length > 40 || /^(none|nobody|no one|n\/a)\.?$/i.test(name)) continue;
+        if (known.some((one) => one === lower || wholeWord(lower).test(one)) || out.some((one) => one.toLowerCase() === lower)) continue;
+        out.push(name);
+        if (out.length >= UNRECORDED_MAX) break;
     }
     return out;
 }
@@ -379,12 +408,25 @@ function wholeWord(name) {
     return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}(?=$|[^\\p{L}\\p{N}])`, 'gu');
 }
 
+// Words in a title or key that are not anybody's name
+const COMMON = new Set(['the', 'and', 'for', 'von', 'van', 'der', 'del', 'old', 'new', 'young', 'elder', 'lord', 'lady', 'sir', 'king', 'queen', 'prince', 'princess', 'captain', 'doctor', 'mister', 'miss', 'mrs', 'saint', 'great', 'little', 'big', 'black', 'white', 'red', 'house', 'city', 'town', 'north', 'south', 'east', 'west', 'profile', 'character', 'npc', 'entry', 'notes', 'note', 'info', 'lore', 'appearance', 'personality', 'background', 'history', 'relationship', 'relationships', 'status', 'main', 'side']);
+
+/**
+ * How often the story names an entry: by its title or a key, or by one word of those that looks like a
+ * name ("Mira" for "Mira Vance", "Hobb" for "Old Hobb"). A story rarely says a full name twice.
+ */
 function mentions(entry, story, who) {
-    const names = [String(entry.comment ?? ''), ...(Array.isArray(entry.key) ? entry.key : [])]
-        .map((name) => named(name, who).trim().toLowerCase())
+    const raw = [String(entry.comment ?? ''), ...(Array.isArray(entry.key) ? entry.key : [])]
+        .map((name) => named(name, who).trim())
         .filter((name) => name.length >= 3 && !name.startsWith('/'));
+    const names = new Set(raw.map((name) => name.toLowerCase()));
+    for (const name of raw) {
+        const parts = name.split(/[^\p{L}\p{N}'’]+/u);
+        if (parts.length < 2) continue;
+        for (const part of parts) if (part.length >= 3 && /^\p{Lu}/u.test(part) && !COMMON.has(part.toLowerCase())) names.add(part.toLowerCase());
+    }
     let count = 0;
-    for (const name of new Set(names)) count += (story.match(wholeWord(name)) ?? []).length;
+    for (const name of names) count += (story.match(wholeWord(name)) ?? []).length;
     return count;
 }
 
@@ -599,6 +641,7 @@ export async function run({ manual = false } = {}) {
     const chatId = ctx.chatId;
     running = true;
     note = '';
+    unrecorded = [];
     render();
     let changes = [];
     try {
@@ -608,6 +651,7 @@ export async function run({ manual = false } = {}) {
             const answer = await ask(ctx, buildMessages(s, records, story, people(ctx)));
             if (context().chatId !== chatId) return [];
             let updates = readReply(answer, records, s);
+            unrecorded = readUnrecorded(answer, records, people(ctx));
             if (updates.length && s.keeperAsk) updates = await review(updates);
             changes = await saveUpdates(ctx, updates);
         }
@@ -686,6 +730,7 @@ function stopListening() {
 function onChatChanged() {
     clearTimeout(timer);
     note = '';
+    unrecorded = [];
     holdUntil = 0;
     render();
 }
@@ -993,6 +1038,8 @@ function render() {
     if (!recent.length || note) {
         card.append(el('p', { class: 'forge-keeper-empty' }, note || (books(s).length ? 'No changes yet.' : 'Tick the lorebooks it may change in the settings.')));
     }
+    // Why someone in the story is not being kept: they have no entry to keep
+    if (unrecorded.length) card.append(el('p', { class: 'forge-keeper-empty forge-keeper-unrecorded' }, `No entry yet: ${unrecorded.join(', ')}`));
     const actions = el('div', { class: 'forge-keeper-actions' });
     const now = el('button', { type: 'button', class: 'forge-keeper-button' }, 'Update now');
     now.disabled = running;
